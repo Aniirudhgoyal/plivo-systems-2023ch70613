@@ -1,0 +1,39 @@
+# Stress matrix (35 runs, 30s each)
+
+| profile | delay_ms | seed | miss % | overhead | result |
+|---|---|---|---|---|---|
+| A | 50 | 1 | 0.27% (4) | 1.99x | VALID |
+| A | 100 | 1 | 0.07% (1) | 1.99x | VALID |
+| B | 100 | 1 | 1.13% (17) | 1.99x | INVALID |
+| B | 100 | 2 | 0.47% (7) | 1.99x | VALID |
+| B | 100 | 3 | 0.33% (5) | 1.99x | VALID |
+| E_bplus | 100 | 1 | 1.53% (23) | 1.99x | INVALID |
+| E_bplus | 100 | 2 | 0.73% (11) | 1.99x | VALID |
+| E_bplus | 100 | 3 | 1.40% (21) | 1.99x | INVALID |
+| C_burst | 90 | 1 | 1.80% (27) | 2.00x | INVALID |
+| C_burst | 90 | 2 | 0.67% (10) | 1.99x | VALID |
+| C_burst | 90 | 3 | 2.07% (31) | 1.99x | INVALID |
+| C_burst | 100 | 1 | 1.87% (28) | 2.00x | INVALID |
+| C_burst | 100 | 2 | 0.73% (11) | 1.99x | VALID |
+| C_burst | 100 | 3 | 2.13% (32) | 1.99x | INVALID |
+| C_burst | 110 | 1 | 1.53% (23) | 2.00x | INVALID |
+| C_burst | 110 | 2 | 0.60% (9) | 1.99x | VALID |
+| C_burst | 110 | 3 | 2.20% (33) | 1.99x | INVALID |
+| C2_gentle_burst | 90 | 1 | 0.67% (10) | 1.99x | VALID |
+| C2_gentle_burst | 90 | 2 | 0.60% (9) | 1.99x | VALID |
+| C2_gentle_burst | 90 | 3 | 0.53% (8) | 1.99x | VALID |
+| C2_gentle_burst | 100 | 1 | 0.53% (8) | 1.99x | VALID |
+| C2_gentle_burst | 100 | 2 | 0.33% (5) | 1.99x | VALID |
+| C2_gentle_burst | 100 | 3 | 0.47% (7) | 1.99x | VALID |
+| C2_gentle_burst | 110 | 1 | 0.60% (9) | 1.99x | VALID |
+| C2_gentle_burst | 110 | 2 | 0.33% (5) | 1.99x | VALID |
+| C2_gentle_burst | 110 | 3 | 0.47% (7) | 1.99x | VALID |
+| D_spike | 90 | 1 | 0.93% (14) | 1.99x | VALID |
+| D_spike | 90 | 2 | 0.87% (13) | 1.99x | VALID |
+| D_spike | 90 | 3 | 0.73% (11) | 1.99x | VALID |
+| D_spike | 100 | 1 | 0.73% (11) | 1.99x | VALID |
+| D_spike | 100 | 2 | 0.60% (9) | 1.99x | VALID |
+| D_spike | 100 | 3 | 0.67% (10) | 1.99x | VALID |
+| D_spike | 110 | 1 | 0.73% (11) | 1.99x | VALID |
+| D_spike | 110 | 2 | 0.60% (9) | 1.99x | VALID |
+| D_spike | 110 | 3 | 0.73% (11) | 1.99x | VALID |

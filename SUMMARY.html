@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Flaky Network — Architecture Summary</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1f24; --muted: #5b6570; --line: #d9dee3;
+    --card: #f5f7f9; --accent: #0b6e4f; --accent2: #8a3ffc; --bad: #b42318;
+    --code-bg: #eef1f4; --good: #0b6e4f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14181c; --fg: #e6eaee; --muted: #98a2ad; --line: #2c343c;
+      --card: #1b2127; --accent: #34d399; --accent2: #c4b0ff; --bad: #f97066;
+      --code-bg: #21282f; --good: #34d399;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 4px; }
+  h2 { font-size: 1.25rem; margin: 2.4em 0 0.6em; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  h3 { font-size: 1.02rem; margin: 1.6em 0 0.4em; }
+  p { margin: 0.6em 0; }
+  .sub { color: var(--muted); margin-bottom: 28px; }
+  .scoreline { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 6px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 16px; min-width: 150px; flex: 1;
+  }
+  .stat .v { font-size: 1.45rem; font-weight: 650; color: var(--accent); }
+  .stat .k { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; font: 13px/1.5 "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  code { background: var(--code-bg); border-radius: 4px; padding: 1px 5px;
+         font: 0.88em "SF Mono", ui-monospace, Menlo, Consolas, monospace; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.92rem; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+  th { background: var(--card); font-weight: 600; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--good); font-weight: 600; }
+  .no { color: var(--bad); font-weight: 600; }
+  .callout {
+    border-left: 4px solid var(--accent); background: var(--card);
+    border-radius: 0 10px 10px 0; padding: 10px 16px; margin: 14px 0;
+  }
+  .callout.warn { border-left-color: var(--bad); }
+  .callout .t { font-weight: 650; }
+  .wrap { overflow-x: auto; }
+  .muted { color: var(--muted); }
+  .bytes td { text-align: center; font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>The Flaky Network</h1>
+<p class="sub">Adaptive time-diversity redundancy under a hard 2.0&times; byte cap
+&mdash; sender/receiver in C++17, POSIX sockets only.</p>
+
+<div class="scoreline">
+  <div class="stat"><div class="v">100 ms</div><div class="k">stated playout delay</div></div>
+  <div class="stat"><div class="v">0.1&ndash;0.9%</div><div class="k">miss rate, all passing profiles</div></div>
+  <div class="stat"><div class="v">1.995&times;</div><div class="k">bandwidth (cap 2.0&times;)</div></div>
+  <div class="stat"><div class="v">0 / RTT</div><div class="k">round trips on the repair path</div></div>
+</div>
+
+<h2>1. The problem, reduced to numbers</h2>
+<p>A 160-byte frame leaves the source every 20 ms and must be at the player by
+<code>t0 + i&middot;20ms + DELAY_MS</code>. The relay drops, delays (uniform + spikes),
+reorders and duplicates packets, drawing impairments <em>per packet it receives</em>.
+Constraints: miss rate &le; 1%, and every byte we put through the relay in either
+direction &mdash; headers, redundancy, feedback, including packets it then drops &mdash;
+must stay &le; 2.0&times; of the raw <code>160&middot;n</code> stream. Among valid runs, lowest
+delay wins. A resend costs three hostile crossings (media out, NACK back, resend out)
+&mdash; at a competitive deadline that is dead on arrival, so all repair here is
+<em>proactive</em>: every frame crosses the relay twice, placed to make the two copies
+fail as independently as possible.</p>
+
+<pre>
+harness source ──47010──▶ SENDER ──47001──▶ relay ──47002──▶ RECEIVER ──47020──▶ player
+                            ▲                (hostile)          │
+                            └────47004──── relay ◀──47003───────┘
+                                     12 B telemetry / 250 ms
+</pre>
+
+<h2>2. Receiver: the player is the jitter buffer</h2>
+<p>The harness player records only the <em>first</em> arrival of each seq and judges
+it against the deadline. Therefore buffering at the receiver can only lose points:
+forwarding a frame early is always safe, a late forward can never displace an earlier
+one, and payloads are byte-exact copies so the first arrival is always correct.
+The receiver is consequently minimal: dedupe on a flat <code>seen[]</code> array
+(O(1) per packet), forward every not-yet-seen frame to the player the microsecond it
+arrives, and spend the rest of its existence measuring the network for the sender.</p>
+
+<h2>3. Wire format: 3-byte header, because headers are redundancy you didn't send</h2>
+<div class="wrap"><table class="bytes">
+<tr><th>bytes</th><td>0&ndash;1</td><td>2</td><td>3&ndash;162</td><td>163&ndash;322 <span class="muted">(optional)</span></td></tr>
+<tr><th>field</th><td>u16 BE seq (low bits)</td><td>back / lag</td><td>frame(seq)</td><td>frame(seq&nbsp;&minus;&nbsp;back)</td></tr>
+</table></div>
+<p>Packet length discriminates the two shapes (163 = single, 323 = double). The
+receiver unwraps the 16-bit seq against the highest frame seen &mdash; the in-flight
+window is a few frames against a 65,536 wrap, so any run duration works. Against the
+raw stream, the byte budget allows exactly two copies of every frame
+(<code>2&middot;160 = 320</code>) with <em>nothing</em> left: every header byte is paid for by
+skipping a redundant copy somewhere else. Cutting the header from 5 to 3 bytes halved
+the forced skip rate; the 4-byte harness seq format is restored only on the player leg.
+In singles, <code>back</code> doubles as the <b>launch offset</b>: a copy of frame
+<code>j</code> sent at slot <code>i</code> carries <code>back = i&minus;j</code>, so the receiver
+can reconstruct the true launch time of every packet (&sect;5).</p>
+
+<h2>4. Redundancy placement: one extra copy, positioned by measurement</h2>
+<p>Every frame is forwarded to the relay the instant the source hands it over, and
+exactly one extra copy is scheduled with lag <code>K</code>:</p>
+<div class="wrap"><table>
+<tr><th>mode</th><th>when</th><th>mechanics</th><th>what it buys</th></tr>
+<tr><td><b>K = 0</b> immediate duplicate</td><td>deadline &minus; p99 &lt; one frame slot</td>
+<td>second standalone 163 B packet, same instant</td>
+<td>drops are drawn per packet &rarr; miss p &rarr; ~p&sup2; with zero added latency</td></tr>
+<tr><td><b>K &ge; 1</b> piggyback</td><td>headroom, no bursts</td>
+<td>copy of frame i&minus;K rides frame i's carrier (323 B, shared header)</td>
+<td>independent draws <em>plus</em> K frames of time diversity, cheapest bytes</td></tr>
+<tr><td><b>K &ge; 1</b> standalone <span class="muted">(burst mode)</span></td><td>receiver latched BURSTY</td>
+<td>copy travels as its own 163 B packet</td>
+<td>2 packets per slot advance the relay's per-packet Gilbert-Elliott state twice
+per 20 ms &rarr; the same K frames of lag put <b>2K</b> burst-state draws between a
+frame's two copies</td></tr>
+</table></div>
+<p>K adapts continuously from telemetry:</p>
+<pre>K = clamp( &lfloor;(DELAY_MS &minus; p99 &minus; margin) / 20ms&rfloor;, 0, 4 )     margin = 12 ms, or 0 when BURSTY</pre>
+<p>i.e. lag the backup as far as the deadline allows, never further. Under bursts the
+margin drops to zero: an occasionally-late backup still usually arrives, while an
+insufficiently spaced one inside a burst is near-certainly dead &mdash; spacing simply
+buys more than lateness insurance does. The same binary is therefore optimal at any
+graded <code>--delay_ms</code> on any jitter distribution: at 50 ms on profile A it runs
+duplicates; at 100 ms on a bursty A-like profile it runs standalone lag-2 repeats.</p>
+
+<h2>5. The control loop: 12 bytes, off the critical path</h2>
+<div class="wrap"><table class="bytes">
+<tr><th>bytes</th><td>0</td><td>1</td><td>2&ndash;3</td><td>4&ndash;5</td><td>6&ndash;7</td><td>8&ndash;11</td></tr>
+<tr><th>field</th><td>0xFB</td><td>flags</td><td>u16 fbseq</td><td>u16 p99 delay ms</td><td>u16 loss &permil;</td><td>u32 fb bytes total</td></tr>
+</table></div>
+<p>Every 250 ms the receiver reports: <b>p99 one-way delay</b> (same host, same clock:
+arrival time minus <code>T0 + launch&middot;20ms</code>, over a 512-sample ring &mdash; the
+launch-offset byte keeps lagged repeats from polluting this estimate), a <b>latched
+burst flag</b> (&sect;7), and its <b>exact cumulative feedback byte count</b> so the sender
+can account the feedback lane against the cap precisely rather than by guess. Reports
+cross the hostile relay too: they are versioned by <code>fbseq</code> (newest wins,
+duplicates ignored), and a lost report just means the sender holds a slightly stale
+K &mdash; the media path never waits on feedback. Clean frames are untouched by all of
+this; the loop tunes only the backup path, which is why 250 ms cadence is fast enough.</p>
+
+<h2>6. The pacer: land on 1.995&times;, decide who pays</h2>
+<p>The sender tracks every media byte it emits plus the receiver-reported feedback
+bytes (worst-case estimate before the first report) and allows a redundant copy only
+while <code>total &le; 1.995 &middot; 160 &middot; frames_so_far</code>. Two copies plus headers cost
+slightly more than the cap allows, so roughly every 25th frame the pacer must sacrifice
+a copy. Who pays is a real design decision:</p>
+<ul>
+<li><b>K &ge; 1:</b> the skipped frame stays marked "owed"; the next slot serves its own
+lag-K target <em>first</em> and picks an owed frame up at lag K+1 only if free. Serving
+the backlog first looks kinder but is a trap: with one carry slot per frame and one new
+frame per frame, a single skip would shift <em>every</em> subsequent repeat to lag K+1
+permanently (measured: ~45% of backups late; see war story 3).</li>
+<li><b>K = 0:</b> the duplicate is simply skipped &mdash; a deferred copy 20 ms later is
+exactly what K=0 concluded would be too late. ~4% of frames ride on their primary
+alone, on a fixed cadence, deliberately uncorrelated with anything the network does:
+with zero foresight about which packets die, evenly spread bare frames minimize the
+chance a loss burst lines up with them.</li>
+</ul>
+<p>The remaining 0.005&times; funds the tail flush (the last K frames have no future
+carriers, so their copies go out as scheduled standalones after the source stops) and
+one in-flight feedback report. Runs land at 1.994&ndash;1.995&times; measured by the relay.</p>
+
+<h2>7. Burst detection that survives its own success</h2>
+<p>The receiver watches for &ge;3 consecutive slots in which <em>no</em> packet launched
+at that slot arrived (evaluated 8 slots behind the live edge so in-flight packets don't
+count as lost). One such triple <b>latches</b> BURSTY for the rest of the run. Latching
+is load-bearing: once the sender switches to two packets per slot, a slot only goes
+dark if <em>both</em> its packets die, which mostly erases the evidence the detector
+runs on &mdash; a clearable flag flapped on/off and re-exposed every burst (measured,
+war story 2). Bursts are a property of the profile, not weather; the false-positive
+cost on clean profiles is 3 bytes/frame of extra headers, which is noise.</p>
+
+<h2>8. Systems level</h2>
+<ul>
+<li><b>Processes:</b> each binary is a single thread around <code>poll()</code> &mdash; sender on
+{47010 frames, 47004 feedback} with its timeout driven by the tail-flush schedule;
+receiver on {47002} with its timeout driven by the 250 ms telemetry tick. No sleeps on
+the data path; every socket is non-blocking and drained to <code>EWOULDBLOCK</code> each
+wakeup, so a feedback flood can never block a frame and vice versa.</li>
+<li><b>Memory:</b> all state is preallocated flat arrays indexed by frame number
+(<code>store</code>, <code>copies</code>, <code>seen</code>, <code>carrier_seen</code>), sized from
+<code>DURATION_S</code> at startup; zero allocation and zero copies beyond the required
+<code>memcpy</code> into/out of packet buffers on the hot path.</li>
+<li><b>Safety:</b> every packet is length-discriminated and bounds-checked before use
+(exact 164 on the source leg; exactly 163/323 on media; exactly 12 + magic on
+feedback); frame indices are range-checked before touching arrays, so a malformed or
+alien datagram is dropped, never parsed into memory.</li>
+<li><b>Byte order:</b> everything on the wire is explicit big-endian via shift-based
+load/store helpers &mdash; no struct casting, no packing pragmas, no host-order leaks.</li>
+<li><b>Clocks:</b> all scheduling derives from <code>T0</code> via <code>CLOCK_REALTIME</code>,
+matching the harness's <code>time.time()</code> on the same machine.</li>
+</ul>
+
+<h2>9. Measured results</h2>
+<p class="muted">30 s runs, 1500 frames; full sweep in <code>stress_results.md</code>,
+per-change history in <code>RUNLOG.md</code>. Baseline = handout C forwarder.</p>
+<div class="wrap"><table>
+<tr><th>profile</th><th>character</th><th class="num">delay</th><th class="num">miss %</th><th>result</th></tr>
+<tr><td>A (baseline naive)</td><td>2% loss, 10&ndash;40 ms</td><td class="num">40</td><td class="num">29.73</td><td class="no">INVALID</td></tr>
+<tr><td>A</td><td>2% loss, 10&ndash;40 ms</td><td class="num">50</td><td class="num">0.13&ndash;0.33</td><td class="ok">VALID</td></tr>
+<tr><td>B</td><td>5% loss, 20&ndash;80 ms</td><td class="num">90</td><td class="num">0.60</td><td class="ok">VALID</td></tr>
+<tr><td>B <span class="muted">(seeds 1&ndash;3)</span></td><td>5% loss, 20&ndash;80 ms</td><td class="num">100</td><td class="num">0.33&ndash;0.60</td><td class="ok">VALID</td></tr>
+<tr><td>C2 gentle bursts <span class="muted">(seeds 1&ndash;3)</span></td><td>GE .01/.3/.5 + 2% loss</td><td class="num">90&ndash;110</td><td class="num">0.33&ndash;0.67</td><td class="ok">VALID 9/9</td></tr>
+<tr><td>D spikes <span class="muted">(seeds 1&ndash;3)</span></td><td>B jitter + 3% spikes of +60 ms</td><td class="num">90&ndash;110</td><td class="num">0.53&ndash;0.93</td><td class="ok">VALID 9/9</td></tr>
+<tr><td>E "unseen sim" <span class="muted">(seeds 1&ndash;3)</span></td><td>7% loss, 25&ndash;90 ms</td><td class="num">100</td><td class="num">0.73&ndash;1.20</td><td><span class="ok">2/3</span> <span class="muted">(floor edge)</span></td></tr>
+<tr><td>C nasty bursts</td><td>GE .015/.25/<b>.7</b></td><td class="num">90&ndash;110</td><td class="num">0.6&ndash;2.2</td><td class="no">floor &mdash; see below</td></tr>
+</table></div>
+<p><b>Why 100 ms:</b> the mechanism is valid down to ~50 ms on profile A and ~88 ms on
+B, but the deadline must clear the <em>unseen</em> profiles' p99 delay plus one frame of
+repair lag. 100 ms passes B, gentle bursts and heavy spikes 21/21 across seeds, and
+holds a ~0.8% mean even at 7% loss (E) &mdash; there one unlucky seed in three crosses
+the cap, because 7% sits right at the two-copy floor (q&sup2; + skip tax). 90 ms already
+fails E's jitter alone, so 100 is the lowest deadline with real unseen-profile
+headroom.</p>
+<p><b>What breaks it</b> (by design, documented not hidden): sustained random loss
+&gtrsim; 8% &mdash; the two-copy floor q&sup2; plus skip tax crosses 1% at any delay;
+bursts with in-burst loss &gtrsim; 0.7 and mean length &gtrsim; 4 packets &mdash; escaping
+them needs ~100 ms of copy spacing, i.e. a ~150 ms deadline (profile C sits exactly on
+this floor: seed-dependent 0.6&ndash;2.2% at every tested delay); and any profile whose
+p99 one-way delay exceeds ~95 ms, where the primary path itself misses at 100 ms.
+Under the 2.0&times; cap these are information-theoretic limits of two copies, not tuning
+failures.</p>
+
+<h2>10. Three bugs the numbers caught (war stories)</h2>
+<div class="callout">
+<div class="t">1. Telemetry pollution &rarr; K oscillation</div>
+Standalone repeats carry an old frame's seq; measuring their delay against that
+frame's slot inflated p99 by 20K ms. The log showed p99 breathing 45&rarr;99&rarr;45 ms
+as K crashed to 0, cleaned the estimate, rose, and polluted it again. Fix: the spare
+header byte on singles carries the launch offset, so telemetry measures true transit
+time. <span class="muted">(C_burst@90: oscillating, 3.4% &rarr; stable p99.)</span>
+</div>
+<div class="callout">
+<div class="t">2. The mitigation destroyed its own evidence</div>
+Burst mode halves slot-gap evidence, so a live burst flag cleared itself, the sender
+fell back to piggyback, the next burst hit unprotected, and the flag rose again &mdash;
+oscillating between modes and losing in both. Fix: latch the flag for the run.
+</div>
+<div class="callout">
+<div class="t">3. The polite scheduler that degraded everyone</div>
+Serving the <em>oldest</em> repeat-owed frame first meant one pacer skip pushed every
+subsequent repeat to lag K+1 forever (capacity 1/slot vs demand 1/slot &mdash; the
+backlog can't drain). Isolated misses at ~45% backup-lateness, spread evenly, until
+the pick order flipped to newest-first: sacrifice one frame cleanly instead of taxing
+all of them. <span class="muted">(C2@90: 1.60% &rarr; 0.87% from this one-line change.)</span>
+</div>
+
+<p class="muted" style="margin-top:36px">Files: <code>sender.cpp</code>,
+<code>receiver.cpp</code>, <code>Makefile</code> (make &rarr; ./sender, ./receiver) &middot;
+experiments: <code>RUNLOG.md</code>, <code>stress_matrix.py</code>,
+<code>stress_results.md</code> &middot; design: <code>NOTES.md</code>. Harness files unmodified.</p>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,1 @@
+{"name": "D_spike", "loss": 0.05, "delay_min_ms": 20, "delay_max_ms": 80, "dup": 0.01, "spike": {"prob": 0.03, "extra_ms": 60}}

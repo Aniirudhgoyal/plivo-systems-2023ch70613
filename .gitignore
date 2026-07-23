@@ -1,0 +1,8 @@
+sender
+receiver
+baseline/sender_naive
+baseline/receiver_naive
+playout_log.json
+relay_stats.json
+.DS_Store
+__pycache__/
